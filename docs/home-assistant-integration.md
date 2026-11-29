@@ -7,8 +7,8 @@ services, reads their logs and installs kiosk updates. It is a custom integratio
 config entry per panel, and it talks to the panel over SSH with the typed library
 [`pybrilliantkiosk`](../lib/pybrilliantkiosk/README.md).
 
-The panel's *entities* (the wired light, motion, screensaver switches, sensors) are published by
-the kiosk itself over MQTT discovery ([manual, section 2.7](MANUAL.md#27-connect-the-panels-to-home-assistant-over-mqtt-optional)): wired light, motion, display state, screensaver and night
+The panel's *entities* (the wired light(s), motion, screensaver switches, sensors) are published by
+the kiosk itself over MQTT discovery ([manual, section 2.7](MANUAL.md#27-connect-the-panels-to-home-assistant-over-mqtt-optional)): wired light(s), motion, display state, screensaver and night
 switches, gestures, voice, intercom, capture, security. This integration adds the management side and links its
 device to the MQTT device (`via_device`), so both appear together.
 

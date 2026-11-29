@@ -2,13 +2,15 @@
 """Local bridge between the kiosk UI and the Brilliant message bus (runs on the panel with
 Brilliant's Python: /data/switch-embedded/env/bin/python).
 
-Lets the screen control this panel's own wired load directly, without Home Assistant in the path.
+Lets the screen control this panel's own wired loads directly, without Home Assistant in the path.
 HTTP on 127.0.0.1 only (BRIDGE_PORT, default 8765):
 
   GET  /load                      -> {"on": true, "brightness": 70, "power": 189, "name": "Kitchen Table"}
+  GET  /loads                     -> [{"key": "load", ...}, {"key": "load_1", ...}, ...]
   POST /gesture {"name": "3_tap"}    (forwarded to Home Assistant as an MQTT event)
   POST /load {"on": false}        |  {"toggle": true}  |  {"brightness": 40}  |  {"step": -10}
        brightness/step are percent (1-100); brightness also turns the load on
+       add {"key": "load_1"} to address the second gang (default: the first)
 
 The bus protocol is described in docs/hardware-and-services.md (section 6).
 """
@@ -112,24 +114,40 @@ class LoadControl:
         metering only (no `on` or `intensity` variable)."""
         return LOAD in self.peripherals() and "on" in self.variables(LOAD)
 
+    def loads(self):
+        """Every wired load on this panel, as [(suffix, label, peripheral)].
+
+        The first entry is the bridge's primary load (``BRIDGE_LOAD``, ``load``/``Wired light``);
+        the other gangboxes follow as ``load_1``/``Wired light 2``, ``load_2``/``Wired light 3``.
+        """
+        return common.load_peripherals(self.peripherals(), LOAD)
+
     def info(self):
         def get(b):
             room = (b.peripheral("art_config_peripheral").variables or {}).get("display_name")
             return {"device_id": b.device_id, "room": (room.value or "").strip() if room else ""}
         return self._with_bus(get)
 
-    def state(self):
-        v = self._with_bus(lambda b: b.peripheral(LOAD).variables)
+    def state(self, peripheral=None):
+        """One wired load. ``on``/``brightness`` are None for an always-on (no `on`) or a
+        relay-only (no `intensity`) load, so callers can tell what it supports."""
+        peripheral = peripheral or LOAD
+        v = self._with_bus(lambda b: b.peripheral(peripheral).variables)
         top = int(v["max_intensity_value"].value or 1000) if "max_intensity_value" in v else 1000
-        return {"on": v["on"].value == "1",
-                "brightness": round(100 * int(v["intensity"].value) / top),
+        brightness = round(100 * int(v["intensity"].value) / top) if "intensity" in v else None
+        return {"on": (v["on"].value == "1") if "on" in v else None,
+                "brightness": brightness,
                 "dimmable": v.get("dimmable") is not None and v["dimmable"].value == "1",
                 "power": int(v["power"].value) if "power" in v else None,
                 "name": (v["display_name"].value or "").strip() if "display_name" in v else ""}
 
-    def apply(self, req):
-        cur = self.state()
+    def apply(self, req, peripheral=None):
+        peripheral = peripheral or LOAD
+        cur = self.state(peripheral)
         values = {}
+        if "toggle" in req or "on" in req:
+            if cur["on"] is None:
+                raise ValueError(f"{peripheral} is always-on: it cannot be switched")
         if "toggle" in req:
             values["on"] = "0" if cur["on"] else "1"
         if "on" in req:
@@ -138,16 +156,20 @@ class LoadControl:
         if "brightness" in req:
             pct = float(req["brightness"])
         elif "step" in req:
+            if cur["brightness"] is None:
+                raise ValueError(f"{peripheral} is not dimmable")
             pct = (cur["brightness"] if cur["on"] else 0) + float(req["step"])
         if pct is not None:
+            if cur["brightness"] is None:
+                raise ValueError(f"{peripheral} is not dimmable")
             if pct < 1:
                 values["on"] = "0"
             else:
                 values["intensity"] = str(int(round(min(100.0, pct) * 10)))
                 values["on"] = "1"
         if values:
-            self._with_bus(lambda b: b.set(LOAD, values))
-        return self.state()
+            self._with_bus(lambda b: b.set(peripheral, values))
+        return self.state(peripheral)
 
 
 control = LoadControl()
@@ -166,6 +188,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/ring":              # doorbell presses and alarm mode (see RingWatch)
             return self._reply(200, ring.status())
+        if self.path == "/loads":             # every wired load, in gang order
+            try:
+                self._reply(200, [{"key": "load" + sfx, **control.state(p)}
+                                  for sfx, _, p in control.loads()])
+            except Exception as e:
+                self._reply(503, {"error": str(e)})
+            return
         if self.path != "/load":
             return self._reply(404, {"error": "not found"})
         try:
@@ -206,7 +235,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(404, {"error": "not found"})
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
-            self._reply(200, control.apply(req))
+            key = str(req.pop("key", "") or "")
+            periph = next((p for sfx, _, p in control.loads() if "load" + sfx == key), None)
+            if periph is None:
+                raise ValueError(f"unknown load {key!r}")
+            self._reply(200, control.apply(req, periph))
         except Exception as e:
             self._reply(503, {"error": str(e)})
 
@@ -657,10 +690,17 @@ def main():
           + (f" (devices: {', '.join(sorted(access.devices))})" if access.devices else ""), flush=True)
     for i in range(30):                  # the bus may still be starting at boot
         try:
-            if not control.has_load():   # e.g. the load is set to always-on (smart bulb)
-                print(f"bridge: no switchable {LOAD} on this panel: local load control off", flush=True)
+            loads = control.loads()
+            if not loads:
+                print("bridge: no wired load on this panel: local load control off", flush=True)
                 break
-            print("bridge: load", json.dumps(control.state()), flush=True)
+            for sfx, _, periph in loads:
+                st = control.state(periph)
+                if st["on"] is None:     # e.g. the load is set to always-on (smart bulb)
+                    print(f"bridge: no switchable {periph} on this panel: local control off for it",
+                          flush=True)
+                else:
+                    print(f"bridge: load {periph}", json.dumps(st), flush=True)
             break
         except Exception as e:
             print(f"bridge: waiting for message bus ({e})", flush=True)

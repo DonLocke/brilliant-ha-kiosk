@@ -97,8 +97,12 @@ def test_bridge_has_load(
     assert bridge.control.has_load() is expected
     if expected:
         assert bridge.control.state()["name"] == "Hanging"
+    elif "gangbox_peripheral_0" in gangs:
+        # The peripheral is there, with power metering only: no on/off or brightness.
+        assert bridge.control.state()["on"] is None
+        assert bridge.control.state()["brightness"] is None
     else:
-        with pytest.raises((KeyError, RuntimeError)):  # what made the old start-up loop retry
+        with pytest.raises(RuntimeError):  # the peripheral itself is absent
             bridge.control.state()
 
 

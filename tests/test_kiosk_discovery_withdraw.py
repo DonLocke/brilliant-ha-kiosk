@@ -51,10 +51,16 @@ class FakeClient:
     def configs(self) -> set[str]:
         return {t for t, p, _ in self.published if t.endswith("/config") and p}
 
+    def is_connected(self) -> bool:
+        return True
+
 
 class FakeControl:
     def peripherals(self) -> list[str]:
         return ["gangbox_peripheral_0", "homekit_peripheral", "ble_peripheral"]
+
+    def variables(self, peripheral: str = "gangbox_peripheral_0") -> dict[str, str]:
+        return {"on": "1", "intensity": "500", "max_intensity_value": "1000"}
 
 
 def _kiosk_mqtt(mod: types.ModuleType, tmp_path: Path, env: dict[str, str]) -> Any:

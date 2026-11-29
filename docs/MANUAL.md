@@ -256,7 +256,7 @@ so they have no effect with the kiosk installed.
 
 | Entity | What it does |
 |---|---|
-| **Wired light** | The panel's own load: on/off and brightness, controlled locally over Brilliant's bus |
+| **Wired light**, **Wired light 2**, **Wired light 3** | Each switchable gang's load: on/off and brightness (on/off only for a relay), controlled locally over Brilliant's bus. A two- or three-gang panel gets one light per gang; an always-on (smart bulb) gang gets none. |
 | Load power, Gangbox temperature | Power drawn by the wired load and the dimmer board's temperature, one pair per load (`Load 2 power`, … on multi-gang panels). Brilliant reports the power in tenths of a watt and the kiosk publishes watts; Brilliant only reports changes larger than about 40 W / 10 %, so treat it as approximate. For energy, add an HA *Integral* helper on it. |
 | Faceplate / CPU temperature, Brilliant firmware, Last boot | Diagnostics (polled every `DIAG_SECS`) |
 | HomeKit paired, HomeKit enabled | Diagnostics: whether Brilliant's built-in HomeKit accessory is enabled and paired (see below) |
@@ -274,6 +274,11 @@ so they have no effect with the kiosk installed.
 | Talk, Announce, Speaker volume, Voice state | With `KIOSK_VOICE=1` (section 2.9) |
 | Intercom state / target / talk / test tone | With `KIOSK_INTERCOM=1` (section 2.10) |
 | Capture event, Capture state | With `KIOSK_CAPTURE=1` (section 2.11) |
+
+The first gang keeps the name **Wired light** and the discovery key `load` so existing entity ids
+and automations do not change. If you prefer gang-numbered names, enable the optional **Wired light
+0** entity on the device page: it is `load_0`, published disabled by default, and shares the same
+state and command topics as `load`.
 
 Switches and the brightness number are stored on the panel in `/var/lib/ha-kiosk/overrides.env`,
 which takes precedence over `kiosk.env`, and they survive reboots and reinstalls.
@@ -304,7 +309,7 @@ automation:
 (Entity IDs follow the device name; check yours under the device page.)
 
 **HomeKit.** Brilliant's firmware still runs its own HomeKit accessory with the kiosk installed. It
-exposes only the panel's wired load (no motion or buttons), so it adds nothing over the MQTT light
+exposes only the panel's wired load (no motion or buttons), so it adds nothing over the MQTT lights
 above; use it only if you want Siri / Apple Home control. Pair it through Brilliant's app ("add to
 HomeKit"): the panel only accepts pairing for about 10 minutes after its HomeKit service starts.
 While that pairing window is open, Brilliant writes the setup code (an `X-HM://` URI) to the panel's

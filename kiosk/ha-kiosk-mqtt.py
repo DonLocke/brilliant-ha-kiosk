@@ -2,7 +2,8 @@
 
 Enabled when MQTT_HOST is set in kiosk.env. One HA device per panel ("<room> Brilliant panel"):
 
-  light   Wired load                on/off + brightness, controlled over the Brilliant bus
+  light   Wired light [_N]          one per switchable gangbox: on/off (+ brightness on dimmers),
+                                    controlled over the Brilliant bus
   sensor  Load power / temperature  per gangbox_peripheral_N (the dimmer)
   sensor  Dim levels, dimming edge, calibration   per load (diagnostic, disabled by default)
   sensor  Faceplate / CPU temp, firmware, uptime  diagnostics
@@ -149,6 +150,7 @@ class KioskMqtt:
         self.brilliant_on = None
         self.peripherals = set()
         self.gangboxes = [0]
+        self.loads = None               # [{suffix, label, peripheral, switchable, dimmable}]
         self.next_diag = 0.0
         # KIOSK_MQTT=kiosk: another integration (e.g. brilliant-mqtt) publishes the panel itself
         # (wired load, power, motion, diagnostics); we publish only what the kiosk owns and join
@@ -190,29 +192,63 @@ class KioskMqtt:
     def _withdraw_panel_owned(self):
         """Remove our retained discovery for panel entities (switching from full to kiosk mode)."""
         for comp, key in self.PANEL_OWNED:
-            for n in self.gangboxes or [0]:
-                k = key + (gb_suffix(n)[0] if key in ("load_power", "load_temperature", "min_dim_level",
-                                                      "max_dim_level", "dimming_edge", "dim_calibration") else "")
-                topic = f"{self.disc}/{comp}/{self.node}/{k}/config"
+            if key == "load":
+                # Every light we may have published, including the load_0 alias and a gang
+                # that has since gone.
+                suffixes = ["", "_0"] + [load["suffix"] for load in self._load_list()]
+            elif key in ("load_power", "load_temperature", "min_dim_level", "max_dim_level",
+                         "dimming_edge", "dim_calibration"):
+                suffixes = [gb_suffix(n)[0] for n in self.gangboxes or [0]]
+            else:
+                suffixes = [""]
+            for suffix in dict.fromkeys(suffixes):
+                topic = f"{self.disc}/{comp}/{self.node}/{key}{suffix}/config"
                 self.c.publish(topic, "", retain=True)
                 topics.discard(topic)   # the other integration owns it now: never withdraw it again
 
     load_switchable = True   # False when the bridge's load peripheral has no `on` variable
 
+    def _load_list(self):
+        """The loads to publish. Until the bus has been read, assume the legacy single dimmer so
+        a transient read error never withdraws a working light."""
+        loads = getattr(self, "loads", None)
+        if loads is not None:
+            return loads
+        primary = os.environ.get("BRIDGE_LOAD", "gangbox_peripheral_0")
+        return [{"suffix": "", "label": "", "peripheral": primary,
+                 "switchable": self.load_switchable, "dimmable": True}]
+
     def has_load(self):
-        """The bridge's load is a normal dimmer or switch. Brilliant runs an always-on (smart
-        bulb) load either without the peripheral or as the same peripheral with no `on`."""
-        load = os.environ.get("BRIDGE_LOAD", "gangbox_peripheral_0")
-        return not self.peripherals or (load in self.peripherals and self.load_switchable)
+        """The bridge's primary load is switchable. Brilliant runs an always-on (smart bulb) load
+        either without the peripheral or as the same peripheral with no `on`."""
+        return any(load["suffix"] == "" and load["switchable"] for load in self._load_list())
 
     def _read_peripherals(self):
         try:
             self.peripherals = set(self.control.peripherals())
-            load = os.environ.get("BRIDGE_LOAD", "gangbox_peripheral_0")
-            if load in self.peripherals:
-                self.load_switchable = "on" in self.control.variables(load)
         except Exception as e:
             print(f"mqtt: peripheral list: {e}", flush=True)
+            return
+        if not self.peripherals:   # the bus answered but listed nothing: do not withdraw a light
+            self.loads = None
+            return
+        primary = os.environ.get("BRIDGE_LOAD", "gangbox_peripheral_0")
+        previous = {load["peripheral"]: load for load in (getattr(self, "loads", None) or [])}
+        loads = []
+        for suffix, label, periph in common.load_peripherals(self.peripherals, primary):
+            try:
+                v = self.control.variables(periph)
+            except Exception as e:
+                print(f"mqtt: {periph}: {e}", flush=True)
+                if periph in previous:   # a transient read error: keep what we knew
+                    loads.append(previous[periph])
+                continue
+            loads.append({"suffix": suffix, "label": label, "peripheral": periph,
+                          "switchable": "on" in v, "dimmable": "intensity" in v})
+        self.loads = loads
+        if primary in self.peripherals:
+            self.load_switchable = next(
+                (load["switchable"] for load in loads if load["suffix"] == ""), False)
 
     def publish_discovery(self):
         b = self.base
@@ -224,12 +260,41 @@ class KioskMqtt:
             self._publish_kiosk_entities()
             return
         self._read_peripherals()
-        if self.has_load():
-            self._cfg("light", "load", {"name": "Wired light", "schema": "json", "brightness": True,
-                                        "brightness_scale": 100, "state_topic": f"{b}/load/state",
-                                        "command_topic": f"{b}/load/set"})
-        else:   # always-on (smart bulb) load: never offer HA a switch that cuts the bulb's power
+        loads = self._load_list()
+        keys = {"load" + load["suffix"] for load in loads}
+        for load in loads:
+            key = "load" + load["suffix"]
+            if load["switchable"]:
+                extra = {"name": "Wired light" + load["label"], "schema": "json",
+                         "state_topic": f"{b}/{key}/state", "command_topic": f"{b}/{key}/set"}
+                if load["dimmable"]:
+                    extra["brightness"] = True
+                    extra["brightness_scale"] = 100
+                self._cfg("light", key, extra)
+            else:   # always-on (smart bulb) load: never offer HA a switch that cuts the bulb's power
+                topic = f"{self.disc}/light/{self.node}/{key}/config"
+                self.c.publish(topic, "", retain=True)
+                topics.discard(topic)
+        if not any(load["suffix"] == "" for load in loads):
+            # The first gangbox is gone (or was never there): withdraw a light we may have left.
             topic = f"{self.disc}/light/{self.node}/load/config"
+            self.c.publish(topic, "", retain=True)
+            topics.discard(topic)
+        # The legacy key for gang 0 is "load"; offer "load_0" as an optional alias so gang
+        # numbers are consistent. It shares load/state and load/set, and is disabled by default
+        # so an existing panel does not get a second light for the same gang.
+        alias = next((load for load in loads if load["suffix"] == "" and load["switchable"]
+                      and load["peripheral"] == "gangbox_peripheral_0"), None)
+        if alias and "load_0" not in keys:
+            extra = {"name": "Wired light 0", "schema": "json",
+                     "state_topic": f"{b}/load/state", "command_topic": f"{b}/load/set",
+                     "enabled_by_default": False}
+            if alias["dimmable"]:
+                extra["brightness"] = True
+                extra["brightness_scale"] = 100
+            self._cfg("light", "load_0", extra)
+        elif "load_0" not in keys:
+            topic = f"{self.disc}/light/{self.node}/load_0/config"
             self.c.publish(topic, "", retain=True)
             topics.discard(topic)
         self.gangboxes = sorted((int(p.rsplit("_", 1)[1]) for p in self.peripherals
@@ -359,15 +424,19 @@ class KioskMqtt:
             if topic == f"{self.disc}/status":
                 if payload == "online":
                     self.publish_discovery()
-            elif topic == f"{self.base}/load/set" and self.has_load():
-                cmd = json.loads(payload)
-                req = {}
-                if "brightness" in cmd:
-                    req["brightness"] = cmd["brightness"]
-                elif cmd.get("state") in ("ON", "OFF"):
-                    req["on"] = cmd["state"] == "ON"
-                self.control.apply(req)
-                self.last.pop("load", None)
+            elif topic.startswith(f"{self.base}/load") and topic.endswith("/set"):
+                key = topic[len(self.base) + 1:-len("/set")]
+                load = next((l for l in self._load_list() if "load" + l["suffix"] == key), None)
+                if load and load["switchable"]:
+                    cmd = json.loads(payload)
+                    req = {}
+                    if "brightness" in cmd and load["dimmable"]:
+                        req["brightness"] = cmd["brightness"]
+                    elif cmd.get("state") in ("ON", "OFF"):
+                        req["on"] = cmd["state"] == "ON"
+                    if req:
+                        self.control.apply(req, load["peripheral"])
+                        self.last.pop(f"{key}/state", None)
             elif topic == f"{self.base}/wake/press":
                 wake_screen()
             elif topic == f"{self.base}/day_level/set":
@@ -489,22 +558,28 @@ class KioskMqtt:
         if self.kiosk_only:
             self._poll_display()
             return
-        if not self.has_load():
-            if time.time() >= self.next_diag:
-                self.next_diag = time.time() + int(self.env.get("DIAG_SECS", "60"))
-                self._poll_diagnostics()
-            self._poll_display()
-            return
-        v = self.control.variables()
-        on = v["on"] == "1"
-        bri = round(100 * int(v["intensity"]) / int(v.get("max_intensity_value") or 1000))
-        self._pub("load/state", json.dumps({"state": "ON" if on else "OFF", "brightness": bri}))
-        # The bridge's own load is read every second anyway, so its power shows up in HA at once;
-        # the other gangboxes and the diagnostics are polled every DIAG_SECS (Brilliant's bus only
-        # pushes power changes above ~40 W / 10 %, temperature is effectively poll-only).
-        m = re.fullmatch(r"gangbox_peripheral_(\d+)", os.environ.get("BRIDGE_LOAD", "gangbox_peripheral_0"))
-        if m:
-            self._pub_gangbox(int(m.group(1)), v)
+        # The bridge's own loads are read every second anyway, so their state (and the primary
+        # load's power) shows up in HA at once; the other gangboxes and the diagnostics are polled
+        # every DIAG_SECS (Brilliant's bus only pushes power changes above ~40 W / 10 %, temperature
+        # is effectively poll-only).
+        for load in self._load_list():
+            if not load["switchable"]:
+                continue
+            key = "load" + load["suffix"]
+            try:
+                v = self.control.variables(load["peripheral"])
+            except Exception as e:
+                print(f"mqtt: {load['peripheral']}: {e}", flush=True)
+                continue
+            payload = {"state": "ON" if v.get("on") == "1" else "OFF"}
+            if load["dimmable"] and "intensity" in v:
+                payload["brightness"] = round(
+                    100 * int(v["intensity"]) / int(v.get("max_intensity_value") or 1000))
+            self._pub(f"{key}/state", json.dumps(payload))
+            if load["suffix"] == "":   # primary load: publish its power/temperature at once
+                m = re.fullmatch(r"gangbox_peripheral_(\d+)", load["peripheral"])
+                if m:
+                    self._pub_gangbox(int(m.group(1)), v)
         if time.time() >= self.next_diag:
             self.next_diag = time.time() + int(self.env.get("DIAG_SECS", "60"))
             self._poll_diagnostics()

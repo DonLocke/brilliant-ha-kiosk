@@ -21,6 +21,14 @@ These changes will be part of the next stable release.
   admin actions **Install SSH guard** / **Remove SSH guard** (`brilliant_kiosk.install_ssh_guard`,
   `brilliant_kiosk.remove_ssh_guard`), optionally supplying a public key for key-based root login,
   or with `scripts/install-ssh-guard.sh` from a checkout. See `docs/ssh-guard.md`.
+- **Home Assistant: every wired load on a two- or three-gang panel.** The kiosk published only the
+  first gang as "Wired light". Each further switchable `gangbox_peripheral_N` now gets its own
+  light on the same device: "Wired light 2" and "Wired light 3" (discovery keys `load_1` and
+  `load_2`), with the matching `load_1/state` / `load_1/set` topics. Relay loads are on/off only;
+  an always-on (smart bulb) gang still gets no light. The first gang, its entity id and its topics
+  are unchanged, so single-gang panels and existing automations keep working. An optional
+  `load_0` alias for the first gang (same state and command topics) is published disabled by
+  default for anyone who prefers `load_0` / `load_1` / `load_2` names.
 
 ### Changed
 - **A kiosk release the integration cannot install is no longer offered.** A new stable release

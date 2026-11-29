@@ -448,7 +448,7 @@ The `brilliant_kiosk` integration never claims these identifiers; its own device
 
 | Component / key | Owner | State topic | Command topic and payload |
 |---|---|---|---|
-| `light/load` | panel | `load/state` JSON `{"state": "ON"/"OFF", "brightness": 0-100}` | `load/set` JSON `{"state": "ON"/"OFF"}` or `{"brightness": n}` |
+| `light/load[_N]` | panel | `load[_N]/state` JSON `{"state": "ON"/"OFF", "brightness": 0-100}` (no `brightness` on a relay-only load) | `load[_N]/set` JSON `{"state": "ON"/"OFF"}` or `{"brightness": n}` |
 | `sensor/load_power[_N]` (W), `sensor/load_temperature[_N]` (°C, diagnostic) | panel | same name | |
 | `sensor/min_dim_level[_N]`, `max_dim_level[_N]`, `dimming_edge[_N]`, `dim_calibration[_N]` (diagnostic, disabled by default) | panel | same name | |
 | `sensor/faceplate_temperature`, `sensor/cpu_temperature` (diagnostic) | panel | same name | |
@@ -466,9 +466,16 @@ The `brilliant_kiosk` integration never claims these identifiers; its own device
 | `sensor/privacy` (diagnostic, enum) | kiosk | `privacy`: `open`, `mic_locked`, `camera_locked`, `mic_and_camera_locked`; `privacy/attributes` JSON `{mic, camera, group}` | |
 | `sensor/ring_alarm`, `event/ring_doorbell`, `sensor/lock_<name>`, `sensor/security_controls` | kiosk, only on the panel that owns Brilliant's Ring or Schlage integration | same name | |
 
-`_N` suffixes appear for `gangbox_peripheral_N` with N ≥ 1 (the first gangbox has no suffix).
+`_N` suffixes appear for `gangbox_peripheral_N` with N ≥ 1 (the first gangbox has no suffix), and
+the same suffix names the light: on a three-gang panel `light/load`, `light/load_1` and
+`light/load_2` are "Wired light", "Wired light 2" and "Wired light 3". The first gang keeps the
+legacy `load` key for compatibility; `load_0` is an optional alias for it (same `load/state` and
+`load/set` topics), published disabled by default so an existing panel does not get a second light
+for the same gang. Enable it in Home Assistant if you prefer `load_0` / `load_1` / `load_2` names.
+A gangbox with no `on` variable (an always-on/smart-bulb load) gets no light; one with no
+`intensity` gets on/off only.
 `load_power` is published in watts (the bus reports deciwatts). Panel rows are polled every second
-for the bridge's own load and every `DIAG_SECS` (default 60) for the rest; kiosk display rows are
+for every switchable load and every `DIAG_SECS` (default 60) for the rest; kiosk display rows are
 polled every second from `/run/ha-kiosk-display/` and `kiosk.env` + `overrides.env`.
 
 **Plain-text notices for installers** (all retained under `<base>/`):

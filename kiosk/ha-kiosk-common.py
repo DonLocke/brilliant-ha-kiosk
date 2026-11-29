@@ -76,6 +76,26 @@ def read_settings(paths=None):
     return out
 
 
+def load_peripherals(peripherals, primary="gangbox_peripheral_0"):
+    """The wired loads this panel can control, as ``[(suffix, label, peripheral)]``.
+
+    The bridge's primary load (``BRIDGE_LOAD``) keeps the original entity key ``load`` and the
+    name ``Wired light``, so single-gang panels and existing Home Assistant entities are unchanged.
+    Every other ``gangbox_peripheral_<n>`` gets the suffix ``_<n>`` and the label `` <n+1>``, like
+    the ``load_power_1`` / ``Load 2 power`` diagnostics: gang 1 is ``load_1`` ("Wired light 2").
+    """
+    primary = primary or "gangbox_peripheral_0"
+    out = [("", "", primary)] if primary in peripherals else []
+    gangs = []
+    for p in peripherals:
+        m = re.fullmatch(r"gangbox_peripheral_(\d+)", p)
+        if m and p != primary:
+            gangs.append((int(m.group(1)), p))
+    for n, p in sorted(gangs):
+        out.append((f"_{n}", f" {n + 1}", p))
+    return out
+
+
 # ---------- retained discovery configs ----------
 DISCOVERY_TOPICS = "/var/lib/ha-kiosk/mqtt-discovery-topics"
 _TOPIC = re.compile(r"[^\s#+\x00-\x1f\x7f]+/config")
